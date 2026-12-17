@@ -19,9 +19,13 @@ Although the initial case is MSW, the design and APIs are intended to be extensi
 
 ## 2. Installation
 
-### 2.1 From PyPI (recommended for users)
+### 2.1 From PyPI
 
-To install the package from PyPI, run:
+For the corrected prediction interface in Section 5.2, install the `MSW` branch
+from source as shown in Section 2.2. The original 1.0.0 release predates the
+country-input and multi-step prediction fixes.
+
+To install the packaged release from PyPI, run
 
 ```bash
 pip install sustaincity-iagent
@@ -40,7 +44,7 @@ This command installs:
 To work with the latest development version or modify the framework locally, clone the repository and install it in **editable** mode:
 
 ```bash
-git clone https://github.com/Kirin-Ciao/SustainCity-IAgent-Framework.git
+git clone --branch MSW https://github.com/Kirin-Ciao/SustainCity-IAgent-Framework.git
 cd SustainCity-IAgent-Framework
 python -m pip install -e .
 ```
@@ -221,93 +225,110 @@ model_path = train_msw_agent(
 
 ---
 
-### 5.2 Using pre-trained IAgents for prediction
+### 5.2 Predicting interventions with the packaged agents
 
-The package ships with pre-trained PPO agents (IAgents) covering all combinations of:
-
-- 6 archetypes: `JPN`, `EU`, `US`, `CHN`, `IND`, `Permissive`; and  
-- 9 IAS: Scenario I – Scenario IX.
-
-These models are stored as `.zip` files under `IAgents/<archetype>/Scenario_X.zip`, e.g.:
-
-- `IAgents/CHN/Scenario_VIII.zip`
-- `IAgents/JPN/Scenario_I.zip`
-- …
-
-You can directly apply these pre-trained IAgents to country-level data to generate
-optimal intervention portfolios for a given SSP pathway:
+The repository contains 52 trained PPO agents. Five archetypes have all nine
+scenarios. Permissive (PMM) has Scenarios I–VI and IX. Requesting VII or VIII for
+PMM raises an error. The package never substitutes another archetype's weights.
 
 ```python
 from sustaincity_iagent import predict_msw_scenario
 
 df = predict_msw_scenario(
-    archetype="CHN",        # matches env/IAgents subdirectory
-    ias="Scenario VIII",    # IAS label
-    ssp="SSP4",             # sheet name in country_data.xlsx
-    # use_pretrained=True,  # default: True (use packaged IAgents)
-    # country_data_path=None,  # default: data/country_data.xlsx in the package
-)
-
-# Save prediction results to Excel
-save_file = r"C:\Users\YourName\country_predict_results_ssp4_weighted_multi_CHN_SSP4.xlsx"
-df.to_excel(save_file, index=False)
-print("Prediction results saved to:", save_file)
-```
-
-**What this call does:**
-
-1. **Reads country-level data** from `country_data.xlsx` (or a user-provided file):
-   - Uses the specified `ssp` (e.g., `"SSP4"`) as the sheet name;
-   - Accepts the following column names:
-     - country identifier: `country` or `iso3c` (internally normalised to `country`);
-     - archetype label: `archetype` or `baseline_mode`
-       (internally normalised to `archetype`).
-2. For each row (country/region), **selects the appropriate archetype** and constructs
-   the corresponding environment.
-3. **Loads the appropriate pre-trained IAgent** based on `archetype` and `ias`,
-   e.g. `CHN + Scenario VIII` → `IAgents/CHN/Scenario_VIII.zip`.
-4. Runs the agent in the environment to generate the optimal intervention portfolio
-   and associated indicators.
-5. Aggregates the results for all rows into a `pandas.DataFrame` and returns it.
-
----
-
-#### 5.2.1 Using your own trained model for prediction
-
-If you prefer to use a model you have just trained (instead of the packaged IAgents),
-you can pass its path to `predict_msw_scenario`:
-
-```python
-from pathlib import Path
-from sustaincity_iagent import train_msw_agent, predict_msw_scenario
-
-# 1. Train your own agent
-model_path = train_msw_agent(
-    archetype="CHN",
-    ias="Scenario VIII",
-    total_timesteps=200_000,
-)
-
-# 2. Use this model for country-level prediction
-df = predict_msw_scenario(
     archetype="CHN",
     ias="Scenario VIII",
     ssp="SSP4",
-    use_pretrained=False,        # tell the function to use a user-provided model
-    model_path=Path(model_path), # path to the .zip file just trained
-    # country_data_path=None,    # optionally provide a custom country data file
+    save_to="CHN_VIII_SSP4.xlsx",
 )
-
-df.to_excel(r"C:\Users\YourName\my_CHN_SSP4_custom_agent.xlsx", index=False)
-print("Prediction results (custom agent) saved.")
+print(df[["country", "year", "steps", "IP1", "IP2", "IP11_3"]].head())
 ```
 
-In this mode:
+One call returns **only rows assigned to the requested baseline archetype**.
+For example, the packaged SSP4 sheet gives 138 CHN country-years. To compare all
+six archetypes, run the applicable agents separately. In the study, Scenarios I–VI
+use SSP1, VII uses SSP3, VIII uses SSP4 and IX uses SSP5.
 
-- `predict_msw_scenario` **ignores** the packaged pre-trained models in `IAgents/`;  
-- it uses the agent specified by `model_path` for all countries/regions;  
-- all other steps (country data handling, environment construction, result aggregation)
-  remain the same.
+**What changed.** The previous prediction wrapper called an empty reset, which
+sampled training inputs, and stopped after a single action. The corrected wrapper
+passes the row's nine waste fractions and annual mass in tonnes to
+`env.reset(options=...)`. It then calls the deterministic policy on each new
+observation until termination or truncation. Packaged environments allow at most
+20 steps. Scenarios V and VI can stop early. No model weights were changed.
+
+The returned DataFrame and Excel file include the inputs, all 29 final intervention
+coordinates (`IP1` through `IP11_3`), step count, stop flags, cumulative reward,
+prediction rule and available final environment metrics. The last three columns of
+the IP vector describe yard waste. Each conditional group from IP4 through IP11
+sums to one separately. The metrics in `info` are environment diagnostics. A
+separate evaluation is needed for life-cycle or electricity accounting.
+
+`save_to` sets the output filename. If omitted, the function writes
+`country_predict_results_<reward_mode>_<archetype>_<ssp>.xlsx` in the current
+directory. Use a different path for each run you want to retain.
+
+#### 5.2.1 Prediction rules and reproducibility
+
+| Case | Action sent to the environment |
+| --- | --- |
+| US | Direct deterministic policy action, with the action limits stored in the agent. |
+| IND, Scenario VII, SSP3 | First-step composition adjustment, followed by the scenario's two-pass constraint projection at each step. The target interval for IP1 and IP2 is 0.595–0.6. |
+| IND, Scenario VIII, SSP4 | Composition adjustment and two country-year targets for IP1 and IP2 drawn once from 0.3–0.6. Each increment is limited to ±0.2. |
+| Other applicable cases | Adjust IP4–IP11 for deviations from the group medians at scale 0.12, add the same country-year Gaussian vector at each step (standard deviation 0.01) and clip increments to ±0.2. |
+
+The common rule for PMM is an assumption because its dedicated historical
+prediction entry point could not be confirmed. The function warns and marks
+these results `conditional=True`. To see direct policy actions without any
+inference adjustments, set `apply_comp_nudge=False`.
+
+For ordinary predictions the country-year seed comes from a stable BLAKE2s
+digest. The EU environment uses its packaged `per_EU` parameters. For a
+reconstruction of the study scripts, start Python with `PYTHONHASHSEED=0` and
+pass `replay_study=True`. For example, save this as `replay.py`.
+
+```python
+from sustaincity_iagent import predict_msw_scenario
+
+df = predict_msw_scenario(
+    "EU", "Scenario VI", "SSP1",
+    replay_study=True,
+    save_to="EU_VI_SSP1_replay.xlsx",
+)
+```
+
+Run `PYTHONHASHSEED=0 python replay.py` in a POSIX shell, or use PowerShell.
+
+```powershell
+$env:PYTHONHASHSEED = "0"
+python replay.py
+```
+
+Replay uses the study's `hash((country_id, year)) & 0xffffffff` recipe and
+the EU prediction script's historical `per_CHN` parameter sheet. This sheet
+can change rewards and stopping times. Training defaults are unchanged.
+Replay requires the packaged models and environments. The original process
+hash salt is unknown. The surviving US script uses direct actions and does
+not reproduce all archived US endpoints. Neither mode guarantees an exact
+match to historical tables. National annual quantities are far above the
+0.5–2 tonne training reset range, so policy actions may saturate even when
+the observations differ.
+
+Run the prediction regression tests from the repository root with
+`python -m unittest discover -s tests -v`.
+
+#### 5.2.2 Using a trained model of your own
+
+Pass the ZIP returned by `train_msw_agent` and select `use_builtin_agent=False`.
+
+```python
+from sustaincity_iagent import predict_msw_scenario
+
+df = predict_msw_scenario(
+    "CHN", "Scenario VIII", "SSP4",
+    use_builtin_agent=False,
+    model_path="training_results_ssp4_weighted_multi/ssp4_weighted_multi_agent.zip",
+    save_to="custom_CHN_VIII.xlsx",
+)
+```
 
 ## 6. Country-level data for prediction
 
@@ -341,66 +362,36 @@ reproduce and extend the MSW intelligent-management scenarios.
 
 ### 6.2 File structure
 
-The default `country_data.xlsx` follows these conventions:
+The packaged workbook contains SSP1–SSP5 sheets. The prediction call reads
+the sheet named by `ssp` unless `sheet_name` overrides it. If the sheet
+includes an `ssp` column, only matching rows are used.
 
-- **Sheets**  
-  - One sheet per SSP: `"SSP1"`, `"SSP2"`, `"SSP3"`, `"SSP4"`, `"SSP5"`.
-  - The `ssp` argument in `predict_msw_scenario` must match one of these sheet names.
+| Input | Meaning |
+| --- | --- |
+| `country`, `iso3c` or `iso3` | Country identifier. If both names and codes are present, the code identifies the random stream and the country-year key. |
+| `archetype` or `baseline_mode` | Baseline policy assignment. PMM and Permissive are aliases. |
+| `year` | Integer year. Required for study replay and for multiple years per country. Single-year custom datasets may omit it in ordinary mode. |
+| `total_mass` | Positive annual quantity in tonnes, equal to the sum of the nine component masses. |
+| `food`, `glass`, `metal`, `paper`, `plastic`, `rubber`, `wood`, `yard`, `other` | Nine finite fractions in [0, 1] summing to one, allowing rounding to four decimals. Use shares such as 0.25 for 25%. |
 
-- **Required columns** (per sheet)
-  - Country identifier:
-    - either `country` or `iso3c` (three-letter ISO code), and  
-    - internally normalised to a `country` column.
-  - Archetype label:
-    - either `archetype` or `baseline_mode`, and  
-    - internally normalised to an `archetype` column  
-      (one of `JPN`, `EU`, `US`, `CHN`, `IND`, `Permissive`).
+### 6.3 Using your own country-level projections
 
-- **Optional columns**
-  - Additional variables (e.g., MSW generation projections, socioeconomic drivers)  
-    may be present; they are not strictly required by the code, but are part of the
-    underlying modelling described in the Nat. Sustain. paper.
-
-The helper function inside the package will automatically:
-
-- rename `iso3c → country` if `country` is not present;  
-- rename `baseline_mode → archetype` if `archetype` is not present.
-
-If neither `country`/`iso3c` nor `archetype`/`baseline_mode` is found,
-`predict_msw_scenario` will raise a descriptive error.
-
-### 6.3 Using your own country-level MSW projections
-
-You are encouraged to use your **own** MSW projection data (e.g., from other
-models, updated SSP trajectories, or city-level extensions). To do so:
-
-1. Prepare an Excel file with **one sheet per scenario/pathway**  
-   (e.g., `"SSP1"`, `"SSP2"`, or any other set of pathway names).
-2. For each sheet, ensure that at least the following columns exist:
-   - Country identifier:
-     - `country` or `iso3c` (three-letter ISO codes recommended).
-   - Archetype:
-     - `archetype` or `baseline_mode` with values in  
-       `{JPN, EU, US, CHN, IND, Permissive}` (or a subset you actually use).
-3. Keep any additional columns you need for your own analysis; they will be
-   carried through in the output DataFrame.
-
-You can then point `predict_msw_scenario` to your file:
+Supply all years of the selected SSP together. The composition adjustments
+use the medians across the entire selected baseline group and all years in
+that input. Filter to a single year **after** prediction if you need the
+same medians as a three-year run. Duplicate country-years are rejected.
 
 ```python
 from sustaincity_iagent import predict_msw_scenario
 
 df = predict_msw_scenario(
-    archetype="CHN",
-    ias="Scenario VIII",
-    ssp="SSP4",
-    country_data_path=r"C:\path\to\my_country_data.xlsx",
+    "CHN", "Scenario VIII", "SSP4",
+    country_data_path="my_country_data.xlsx",
+    sheet_name="projections",
+    save_to="CHN_VIII_projections.xlsx",
 )
+df_2050 = df.loc[df["year"] == 2050]
 ```
-
-As long as the **sheet name** (`ssp`) and the **column structure** match the
-rules above, the framework will treat your file exactly like the packaged
-`country_data.xlsx`, but using your own MSW projections.
 
 ## 7. Custom environments
 
@@ -484,30 +475,11 @@ Under the hood:
 
 ### 7.3 Prediction with custom environments
 
-The default `predict_msw_scenario` function is primarily designed to work with the
-packaged archetype environments (`ENV_JPN`, `ENV_EU`, …, `ENV_Permissive`) and
-their corresponding pre-trained agents.
-
-If you define a fully custom environment and train a custom agent:
-
-- you can still use the internal utilities (e.g. how we loop over countries, how we
-  structure outputs) as a reference; and
-- for maximum flexibility, we recommend writing a thin wrapper script that:
-
-  1. reads your own country-level data file;
-  2. constructs your custom environment for each country/region;
-  3. loads your trained agent; and
-  4. runs prediction and aggregates results into a `pandas.DataFrame`.
-
-This mirrors what `predict_msw_scenario` does internally, but avoids constraining
-your environment to the exact archetype/IAS conventions used in this package.
-
-Future versions of the framework may expose additional hooks for custom environments
-within `predict_msw_scenario`. For now, the recommended pattern is:
-
-- **Training** – use `train_msw_agent(..., custom_env_module="ENV_MYCITY")`;  
-- **Prediction** – implement a short, project-specific driver script that loops over
-  your custom data and uses your custom environment and agent.
+`custom_env_module` may name an importable module with a compatible `MSWEnv`.
+It must accept the country inputs through `reset(options=...)`, expose
+`max_steps`, return the 29 intervention coordinates at the start of each
+observation, accept 29 action increments and support `close()`. For other
+state or action layouts, use a separate prediction loop suited to the model.
 
 ## 8. Logging and reproducibility
 

@@ -5,8 +5,10 @@ from gymnasium import spaces
 import numpy as np
 
 class MSWEnv(gym.Env):
-    def __init__(self, data_file, reward_mode='carbon', composition_range=None, total_mass_range=None):
-        
+    def __init__(self, data_file, reward_mode='carbon', composition_range=None,
+                 total_mass_range=None, *, parameter_sheet='per_EU'):
+        # Study replay can select the historical sheet without changing the training default.
+        self.parameter_sheet = parameter_sheet
         self.disposal_params, self.transport_params = self.load_params_from_excel(data_file)
         self.reward_mode = reward_mode
         
@@ -62,7 +64,7 @@ class MSWEnv(gym.Env):
 
 
     def load_params_from_excel(self, file_path):
-        df = pd.read_excel(file_path, sheet_name='per_EU', header=None)
+        df = pd.read_excel(file_path, sheet_name=self.parameter_sheet, header=None)
         disposal_params = {
             'open_burning':    {'energy_input': df.iat[12, 2], 'energy_input_carbon': df.iat[16, 2],
                                 'op_carbon': df.iat[19, 2], 'energy_output': df.iat[23, 2],
